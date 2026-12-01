@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.28;
 
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/access/Ownable2Step.sol";
@@ -114,6 +114,7 @@ contract JudgeEvaluator is ReentrancyGuard, Ownable2Step, EIP712 {
     error NotThisJudge();
     error NothingRegistered();
     error RenounceDisabled();
+    error ZeroCriteria();
 
     /*//////////////////////////////////////////////////////////////
                               MODIFIERS
@@ -134,7 +135,7 @@ contract JudgeEvaluator is ReentrancyGuard, Ownable2Step, EIP712 {
     //////////////////////////////////////////////////////////////*/
 
     /// @param _acp      The ACP escrow contract address (Circle canonical on Arc).
-    /// @param _guardian Guardian address able to pause + rotate signers.
+    /// @param _guardian Guardian address able to pause and unpause verdict submission (only the owner rotates signers).
     constructor(address _acp, address _guardian, address[] memory initialSigners)
         Ownable(msg.sender)
         EIP712("JudgeEvaluator", "1")
@@ -166,8 +167,10 @@ contract JudgeEvaluator is ReentrancyGuard, Ownable2Step, EIP712 {
     ///         Also refused while paused (so a leaked signer key cannot bind criteria in the window
     ///         between the guardian's pause and the owner's rotation) and for jobs that do not name
     ///         this judge as their evaluator.
+    ///         A zero hash is refused with ZeroCriteria: it would bind nothing.
     function registerCriteria(uint256 jobId, bytes32 criteriaHash) external whenNotPaused {
         if (!isSigner[msg.sender] && msg.sender != owner()) revert NotSigner();
+        if (criteriaHash == bytes32(0)) revert ZeroCriteria();
         if (jobCriteria[jobId] != bytes32(0)) revert AlreadyRegistered();
         IACP.Job memory job = acp.getJob(jobId);
         if (job.evaluator != address(this)) revert NotThisJudge();
