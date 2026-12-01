@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.28;
 
 /// @notice The part of ArcBounty's BountyAdapter (V4.7, github.com/Sofiia7/ARC, contracts/src/BountyAdapter.sol)
 ///         that JudgeArbitrator uses. BountyMeta and every function signature are copied field for field from
