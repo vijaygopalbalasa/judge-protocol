@@ -783,6 +783,43 @@ contract JudgeReputationHookV2Test is Test {
         assertGt(refused, 0, "some gas limit is too low");
     }
 
+    /// Olympix 5.2.1 follow-up: the refused-verdict queue is written after the registry call. Against a registry that
+    /// burns its whole allowance and reverts, every relay gas limit either settles the job with the verdict counted
+    /// and queued, or settles nothing.
+    function test_burningRegistry_everyRelayGasCountsAndQueuesOrSettlesNothing() public {
+        JudgeReputationHookV2 h = new JudgeReputationHookV2(
+            address(escrow), address(judge), address(identity), address(new GasBurningReputation())
+        );
+        vm.prank(provider);
+        h.linkAgent(providerAgent);
+        uint256 jobId = _submittedJobVia(h, provider);
+        JudgeEvaluator.Verdict memory v = _verdict(jobId, false);
+        bytes memory sig = _sign(v);
+        uint256 settled;
+        uint256 refused;
+        for (uint256 g = 300_000; g <= 1_500_000; g += 2_500) {
+            uint256 snap = vm.snapshotState();
+            try judge.relay{gas: g}(v, sig) {
+                settled++;
+                (uint64 p, uint64 r, uint64 u) = _tally(h, providerAgent);
+                assertEq(p + r, 1, "settled without its count");
+                assertEq(u, 1, "marked as kept out of the registry");
+                (uint256 queued,,) = h.pendingFeedback(jobId);
+                assertEq(queued, providerAgent + 1, "settled without queueing the refused verdict");
+            } catch {
+                refused++;
+                assertEq(
+                    uint256(escrow.getJob(jobId).status),
+                    uint256(AgenticCommerce.JobStatus.Submitted),
+                    "a failed relay settles nothing"
+                );
+            }
+            vm.revertToState(snap);
+        }
+        assertGt(settled, 0, "some gas limit settles");
+        assertGt(refused, 0, "some gas limit is too low");
+    }
+
     function test_relayGasCannotDodgeARejectRecord() public {
         _sweepRelayGas(false);
     }

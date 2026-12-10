@@ -20,7 +20,8 @@ contract, the row says so.
 **Two findings are about Judge's own trust model.** It helps to know it before reading those rows. Verdicts are
 EIP-712 signatures by allowlisted judge keys, and anyone may relay them. The owner controls the signer set, so the
 owner is already fully trusted for verdicts. The judge service signs only jobs that are in the Submitted state. It
-takes the deliverable from the provider's own `JobSubmitted` log and relays the verdict itself at once.
+takes the deliverable from the provider's own `JobSubmitted` log and relays the verdict itself at once, and the
+signature leaves the service only inside that relay transaction.
 
 **The ERC-8183 escrow is vendored, not ours.** It is `vendor/erc8183-escrow/AgenticCommerce.sol`, copied unchanged
 from ArcBounty's repository at `ef5d100`; its sha256 still matches the copy-time hash in its README. It is the
@@ -52,7 +53,8 @@ Verdict labels follow the report: True positive, False positive, Design decision
 
 **5.1.3 Signed verdicts not bound to latest revision or submission** (5 sites)
 
-- Verdict: True positive. **Fixed** in `57e3e39` and `44aceba`.
+- Verdict: True positive. **Fixed** at sites a, c and d. **Mitigated** at sites b and e (see the table), in
+  `57e3e39` and `44aceba`.
 - The signed struct is unchanged, so the service, the web verifier and existing evidence files keep working.
 - New function `supersede(jobId)`: a judge signer or the owner records a per-job floor. Any verdict or ruling
   signed at or before that moment is then refused, so the judge voids the old one before signing a corrected one.
@@ -61,7 +63,7 @@ Verdict labels follow the report: True positive, False positive, Design decision
 | Site | Contract | Change | Tests |
 |---|---|---|---|
 | a | `JudgeEvaluatorBaseLayout` | Also refuses a verdict signed before the escrow's `submittedAt` (`VerdictBeforeSubmission`) | `test_olympix_5_1_3a_*` |
-| b, e | `JudgeEvaluator` | `supersede`. Circle's Arc escrow stores no submission time or deliverable, so binding a verdict to the submission stays off-chain here (the service rules above), and the web verifier checks the verdict's deliverable against the `JobSubmitted` log. **The live mainnet contract does not have `supersede`**, and the service never signs twice for a job | `test_olympix_5_1_3_*` |
+| b, e | `JudgeEvaluator` | `supersede`. Circle's Arc escrow stores no submission time or deliverable, so binding a verdict to the submission cannot be done on-chain here. It stays off-chain: the service rules above, and both verifiers (`verify.js` and the web verifier) check the verdict's deliverable against the provider's `JobSubmitted` log. **The live mainnet contract does not have `supersede`** | `test_olympix_5_1_3_*` |
 | c | `JudgeArbitrator` | `supersede(jobId)` for rulings (`SupersededRuling`) | `test_olympix_5_1_3c_*` |
 | d | `JudgeDeterministicPolicy` (BNB) | `supersede`. This policy already bound verdicts to the recorded deliverable and `submittedAt` | `test_5_1_3d_*` |
 
@@ -80,7 +82,9 @@ Verdict labels follow the report: True positive, False positive, Design decision
 - Verdict: True positive. **Fixed** in `44aceba`.
 - A verdict the ERC-8004 registry refuses is now kept in `pendingFeedback`. Anyone can write it later with
   `retryFeedback(jobId)`, for example once the approval is gone. The tally's unrecorded count then drops.
-- Test: `test_olympix_5_2_1_*`, run against the real ERC-8004 registries.
+- Tests: `test_olympix_5_2_1_*`, run against the real ERC-8004 registries, and a relay-gas sweep against a registry
+  that burns its whole allowance. Every gas limit either settles the job with the verdict counted and queued, or
+  settles nothing.
 
 **5.2.2 Expiry boundary unenforced on submit/complete vs refund** (5 sites)
 
@@ -132,7 +136,8 @@ for Judge's own suite.
 | | Count |
 |---|---|
 | Findings | 19 (10 issues) |
-| Fixed in code | 10 findings (5.1.1, 5.1.3 a to e, 5.1.4, 5.2.1, 5.2.5, 5.2.6) |
+| Fixed in code | 8 findings (5.1.1, 5.1.3 a, c, d, 5.1.4, 5.2.1, 5.2.5, 5.2.6) |
+| Mitigated: revocation added, submission binding stays off-chain on Arc | 2 findings (5.1.3 b, e) |
 | Acknowledged: vendored escrow, BNB kernel or ERC-8183 design | 9 findings (5.1.2, 5.2.2 a to e, 5.2.3 a and b, 5.2.4) |
 | False positives | 0 |
 
