@@ -77,6 +77,9 @@ contract JudgeArbitrator is ReentrancyGuard, Ownable2Step, EIP712 {
     ///         only when the role is accepted again.
     bool public handingBack;
 
+    /// @notice Rulings for a dispute (by job id) signed at or before this time are void (see supersede). 0 = none.
+    mapping(uint256 => uint64) public rulingFloor;
+
     /*//////////////////////////////////////////////////////////////
                                 EVENTS
     //////////////////////////////////////////////////////////////*/
@@ -90,6 +93,7 @@ contract JudgeArbitrator is ReentrancyGuard, Ownable2Step, EIP712 {
     event RoleAccepted();
     event RoleHandedBack(address indexed next);
     event PrincipalRulingApplied(uint256 indexed jobId, bool payProvider, string rulingCid, uint8 reputationPenalty);
+    event RulingsSuperseded(uint256 indexed jobId, uint64 floor);
 
     /*//////////////////////////////////////////////////////////////
                                 ERRORS
@@ -110,8 +114,9 @@ contract JudgeArbitrator is ReentrancyGuard, Ownable2Step, EIP712 {
     error AlreadySigner();
     error NotSigner();
     error NotPrincipal();
-    error NotOwnerOrPrincipal();
     error RenounceDisabled();
+    error SupersededRuling();
+    error NotSignerOrOwner();
 
     /*//////////////////////////////////////////////////////////////
                              CONSTRUCTOR
@@ -151,6 +156,7 @@ contract JudgeArbitrator is ReentrancyGuard, Ownable2Step, EIP712 {
         if (r.reputationPenalty > MAX_PENALTY) revert PenaltyTooHigh();
         if (r.issuedAt > block.timestamp) revert FutureRuling();
         if (block.timestamp - r.issuedAt > MAX_RULING_AGE) revert StaleRuling();
+        if (r.issuedAt <= rulingFloor[r.jobId]) revert SupersededRuling();
 
         (address signer, ECDSA.RecoverError err,) = ECDSA.tryRecover(_hashTypedDataV4(_hashRuling(r)), sig);
         if (err != ECDSA.RecoverError.NoError || !isActiveSigner(signer)) revert BadSignature();
@@ -185,6 +191,14 @@ contract JudgeArbitrator is ReentrancyGuard, Ownable2Step, EIP712 {
         emit PrincipalRulingApplied(jobId, payProvider, rulingCid, reputationPenalty);
     }
 
+    /// @notice An active signer (or the owner) voids every ruling for dispute `jobId` signed up to now, before signing
+    ///         a corrected one, so a superseded ruling cannot be applied later. Only a later ruling then counts.
+    function supersede(uint256 jobId) external {
+        if (!isActiveSigner(msg.sender) && msg.sender != owner()) revert NotSignerOrOwner();
+        rulingFloor[jobId] = uint64(block.timestamp);
+        emit RulingsSuperseded(jobId, uint64(block.timestamp));
+    }
+
     /// @notice The EIP-712 digest a signer signs for `r`, for off-chain tooling.
     function rulingDigest(Ruling calldata r) external view returns (bytes32) {
         return _hashTypedDataV4(_hashRuling(r));
@@ -215,9 +229,11 @@ contract JudgeArbitrator is ReentrancyGuard, Ownable2Step, EIP712 {
                           THE ARBITRATOR ROLE
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice Complete the adapter's two-step handover once the current arbitrator nominated this contract.
+    /// @notice Complete the adapter's two-step handover once the current arbitrator nominated this contract. Only the
+    ///         principal can, so ArcBounty chooses the moment the role lands, after reviewing the signers active
+    ///         then (signerActiveFrom, SignerAdded events); the owner cannot time it (Olympix 5.2.6).
     function acceptRole() external {
-        if (msg.sender != owner() && msg.sender != principal) revert NotOwnerOrPrincipal();
+        if (msg.sender != principal) revert NotPrincipal();
         handingBack = false;
         adapter.acceptArbitrator();
         emit RoleAccepted();

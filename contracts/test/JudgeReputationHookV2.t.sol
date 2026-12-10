@@ -369,6 +369,49 @@ contract JudgeReputationHookV2Test is Test {
         assertEq(u, 1, "and marked as kept out of the registry");
     }
 
+    /// Olympix 5.2.1: the refused verdict stays queued, and anyone writes it once the approval is gone.
+    function test_olympix_5_2_1_aRefusedRejectIsQueued_andAnyoneWritesItOnceTheApprovalIsGone() public {
+        uint256 jobId = _submittedJob(provider, address(judge));
+        vm.prank(provider);
+        identity.approve(address(hook), providerAgent);
+        _rule(jobId, false);
+
+        (uint256 agentPlusOne, bool pass, bytes32 evidence) = hook.pendingFeedback(jobId);
+        assertEq(agentPlusOne, providerAgent + 1, "queued for the provider's agent");
+        assertFalse(pass);
+        assertEq(evidence, EVIDENCE);
+
+        // While the approval holds the registry still refuses, the retry reverts, and the verdict stays queued.
+        vm.prank(makeAddr("anyone"));
+        vm.expectRevert();
+        hook.retryFeedback(jobId);
+        (agentPlusOne,,) = hook.pendingFeedback(jobId);
+        assertEq(agentPlusOne, providerAgent + 1);
+
+        // The approval goes (revoked, or the agent moves on); any caller writes the REJECT.
+        vm.prank(provider);
+        identity.approve(address(0), providerAgent);
+        vm.prank(makeAddr("anyone"));
+        hook.retryFeedback(jobId);
+
+        assertEq(_written(providerAgent), 1, "the reject reached the registry");
+        (uint64 p, uint64 r, uint64 u) = _tally(hook, providerAgent);
+        assertEq(p, 0);
+        assertEq(r, 1);
+        assertEq(u, 0, "no longer marked as kept out");
+        (agentPlusOne,,) = hook.pendingFeedback(jobId);
+        assertEq(agentPlusOne, 0, "dequeued");
+        vm.expectRevert(JudgeReputationHookV2.NothingPending.selector);
+        hook.retryFeedback(jobId);
+    }
+
+    function test_olympix_5_2_1_aRecordedVerdictLeavesNothingToRetry() public {
+        uint256 jobId = _submittedJob(provider, address(judge));
+        _rule(jobId, true);
+        vm.expectRevert(JudgeReputationHookV2.NothingPending.selector);
+        hook.retryFeedback(jobId);
+    }
+
     function test_attributionIsConsumedOnce() public {
         uint256 jobId = _submittedJob(provider, address(judge));
         _rule(jobId, true);

@@ -26,7 +26,9 @@ import "./interfaces/IERC8004.sol";
 ///
 ///         The registry refuses feedback from an operator of the agent, so an agent owner who approves this hook can
 ///         keep a verdict out of the registry. The tally still counts that verdict, and marks it as unrecorded, so
-///         tally is the complete record and the registry the portable one.
+///         tally is the complete record and the registry the portable one. A verdict the registry refused stays
+///         queued (pendingFeedback), and anyone can write it later with retryFeedback, for example once the
+///         approval is gone, so an owner cannot hide a REJECT for good by timing an approval (Olympix 5.2.1).
 ///
 ///         A registry failure never reverses a payout: it is caught and reported as VerdictNotRecorded. Each registry
 ///         call gets a fixed gas allowance, and a fund or relay with too little gas for it reverts instead, so no gas
@@ -65,6 +67,15 @@ contract JudgeReputationHookV2 is IACPHook, ERC165 {
     mapping(uint256 => uint256) private _jobAgent;
     mapping(uint256 => Tally) private _tally;
 
+    /// @notice A verdict the registry refused, kept so anyone can write it later with retryFeedback.
+    struct Pending {
+        uint256 agentIdPlusOne; // 0 = nothing pending
+        bool pass;
+        bytes32 evidenceHash;
+    }
+
+    mapping(uint256 => Pending) public pendingFeedback;
+
     bytes4 private constant SEL_FUND = IACP.fund.selector;
     bytes4 private constant SEL_COMPLETE = IACP.complete.selector;
     bytes4 private constant SEL_REJECT = IACP.reject.selector;
@@ -90,6 +101,8 @@ contract JudgeReputationHookV2 is IACPHook, ERC165 {
     event VerdictRecorded(uint256 indexed jobId, uint256 indexed agentId, bool pass, bytes32 evidenceHash);
     /// @notice Counted in the tally, but the registry refused or failed the write. The payout went through.
     event VerdictNotRecorded(uint256 indexed jobId, uint256 indexed agentId, bool pass, bytes32 evidenceHash);
+    /// @notice A queued verdict reached the registry through retryFeedback.
+    event VerdictRecordedLate(uint256 indexed jobId, uint256 indexed agentId, bool pass, bytes32 evidenceHash);
 
     /*//////////////////////////////////////////////////////////////
                                 ERRORS
@@ -101,6 +114,7 @@ contract JudgeReputationHookV2 is IACPHook, ERC165 {
     error NotAgentController();
     error NotLinked();
     error InsufficientGas();
+    error NothingPending();
 
     /*//////////////////////////////////////////////////////////////
                               CONSTRUCTOR
@@ -237,8 +251,21 @@ contract JudgeReputationHookV2 is IACPHook, ERC165 {
             emit VerdictRecorded(jobId, agentId, pass, evidenceHash);
         } catch {
             t.unrecorded++;
+            pendingFeedback[jobId] = Pending({agentIdPlusOne: stored, pass: pass, evidenceHash: evidenceHash});
             emit VerdictNotRecorded(jobId, agentId, pass, evidenceHash);
         }
+    }
+
+    /// @notice Permissionless: write a verdict the registry refused at settlement (see pendingFeedback). If the
+    ///         registry still refuses, this reverts and the verdict stays queued. Succeeds once per job.
+    function retryFeedback(uint256 jobId) external {
+        Pending memory p = pendingFeedback[jobId];
+        if (p.agentIdPlusOne == 0) revert NothingPending();
+        delete pendingFeedback[jobId];
+        uint256 agentId = p.agentIdPlusOne - 1;
+        _tally[agentId].unrecorded--;
+        reputation.giveFeedback(agentId, p.pass ? int128(100) : int128(0), 0, TAG, p.pass ? "pass" : "reject", "", "", p.evidenceHash);
+        emit VerdictRecordedLate(jobId, agentId, p.pass, p.evidenceHash);
     }
 
     /// @dev Fix the agent a funded job's verdict will count for, if the job qualifies (see the contract notice).

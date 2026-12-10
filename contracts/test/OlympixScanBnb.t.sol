@@ -118,14 +118,23 @@ contract OlympixScanBnbTest is Test {
         policy.clearCriteria(jobId);
     }
 
-    function test_5_1_1_clearRefusedOnceSubmitted() public {
+    function test_5_1_1_clearAfterSubmissionNeedsThePause() public {
         uint256 jobId = _openJob(true);
-        vm.prank(signer);
-        policy.registerCriteria(jobId, CRITERIA);
+        vm.prank(rogue);
+        policy.registerCriteria(jobId, WRONG_CRITERIA);
         _fundAndSubmit(jobId);
-        vm.expectRevert(JudgeDeterministicPolicy.NotOpen.selector);
+        vm.expectRevert(JudgeDeterministicPolicy.PauseRequired.selector);
         policy.clearCriteria(jobId);
-        assertEq(policy.jobCriteria(jobId), CRITERIA, "the criteria the provider delivered against stay bound");
+        assertEq(policy.jobCriteria(jobId), WRONG_CRITERIA, "the criteria the provider delivered against stay bound");
+
+        vm.prank(guardian);
+        policy.setPaused(true);
+        policy.clearCriteria(jobId);
+        vm.prank(guardian);
+        policy.setPaused(false);
+        vm.prank(relayer);
+        router.settle(jobId, _evidence(_verdict(jobId, true), signerKey));
+        assertEq(usdc.balanceOf(provider), BUDGET, "after the open, paused recovery the honest verdict settles");
     }
 
     function test_5_1_1_clearWithNothingRegisteredReverts() public {

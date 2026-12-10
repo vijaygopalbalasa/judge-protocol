@@ -70,6 +70,9 @@ contract JudgeEvaluator is ReentrancyGuard, Ownable2Step, EIP712 {
     /// @notice The latest verdict recorded per job (for audit / recomputation).
     mapping(uint256 => Verdict) public verdicts;
 
+    /// @notice Verdicts for a job signed at or before this time are void (see supersede). 0 = none voided.
+    mapping(uint256 => uint64) public verdictFloor;
+
     /// @notice Count of verdicts issued, for cheap analytics.
     uint256 public verdictCount;
     uint256 public completedCount;
@@ -81,6 +84,7 @@ contract JudgeEvaluator is ReentrancyGuard, Ownable2Step, EIP712 {
 
     event CriteriaRegistered(uint256 indexed jobId, bytes32 criteriaHash);
     event CriteriaCleared(uint256 indexed jobId, bytes32 criteriaHash);
+    event VerdictsSuperseded(uint256 indexed jobId, uint64 floor);
     event VerdictSubmitted(
         uint256 indexed jobId,
         bool indexed pass,
@@ -115,6 +119,8 @@ contract JudgeEvaluator is ReentrancyGuard, Ownable2Step, EIP712 {
     error NothingRegistered();
     error RenounceDisabled();
     error ZeroCriteria();
+    error SupersededVerdict();
+    error PauseRequired();
 
     /*//////////////////////////////////////////////////////////////
                               MODIFIERS
@@ -236,6 +242,8 @@ contract JudgeEvaluator is ReentrancyGuard, Ownable2Step, EIP712 {
         // Check future first to avoid underflow in the age computation.
         if (v.timestamp > block.timestamp) revert StaleVerdict();
         if (block.timestamp - v.timestamp > 1 days) revert StaleVerdict();
+        // A signer re-judged and voided earlier verdicts for this job (supersede): only a later one counts.
+        if (v.timestamp <= verdictFloor[v.jobId]) revert SupersededVerdict();
 
         // 4. Bind verdict to the registered criteria, if any was registered.
         bytes32 registered = jobCriteria[v.jobId];
@@ -285,14 +293,27 @@ contract JudgeEvaluator is ReentrancyGuard, Ownable2Step, EIP712 {
                               ADMIN / GUARDIAN
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice Recovery for criteria a leaked signer key registered before the guardian paused. The owner,
-    ///         who also controls the signer set, can clear a job's registration; the job's criteria are then
-    ///         bound by its immutable description alone. Emits the hash it cleared.
+    /// @notice Recovery for criteria a leaked signer key registered. The owner, who also controls the signer set,
+    ///         can clear a job's registration; the job's criteria are then bound by its immutable description alone.
+    ///         Before submission this works at any time; after it, only while the guardian has paused this contract.
+    ///         Emits the hash it cleared.
     function clearCriteria(uint256 jobId) external onlyOwner {
         bytes32 cleared = jobCriteria[jobId];
         if (cleared == bytes32(0)) revert NothingRegistered();
+        // After submission the criteria a provider delivered against are bound: clearing them then is an emergency
+        // step that needs the guardian's pause, so it happens in the open with no relay racing it (Olympix 5.2.5).
+        if (!paused && uint8(acp.getJob(jobId).status) >= uint8(IACP.JobStatus.Submitted)) revert PauseRequired();
         delete jobCriteria[jobId];
         emit CriteriaCleared(jobId, cleared);
+    }
+
+    /// @notice A signer (or the owner) voids every verdict for `jobId` signed up to now, before signing a corrected
+    ///         one, so a superseded verdict cannot be relayed later (Olympix 5.1.3). Only a verdict with a later
+    ///         timestamp can then settle the job. A rogue signer gains nothing here it does not already have.
+    function supersede(uint256 jobId) external {
+        if (!isSigner[msg.sender] && msg.sender != owner()) revert NotSigner();
+        verdictFloor[jobId] = uint64(block.timestamp);
+        emit VerdictsSuperseded(jobId, uint64(block.timestamp));
     }
 
     /// @notice Disabled: without an owner no signer could ever be rotated or revoked again. Ownership moves

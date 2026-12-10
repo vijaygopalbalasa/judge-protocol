@@ -90,6 +90,7 @@ contract JudgeDeterministicPolicy is IJudgePolicy, Ownable2Step, EIP712 {
     error NotThisPolicy();
     error NotOpen();
     error NothingRegistered();
+    error PauseRequired();
 
     modifier onlyRouter() {
         if (msg.sender != router) revert NotRouter();
@@ -144,12 +145,16 @@ contract JudgeDeterministicPolicy is IJudgePolicy, Ownable2Step, EIP712 {
     }
 
     /// @notice No time-based approval: a job settles only on a Judge verdict (or expires on the kernel).
-    /// @notice Owner recovery for a wrong criteria hash (a mistaken or since-revoked signer's), while the job is
-    ///         still Open or Funded. Once the provider has submitted, the criteria it delivered against stay bound.
+    /// @notice Owner recovery for a wrong criteria hash (a mistaken or since-revoked signer's). Before submission it
+    ///         works at any time. After the provider has submitted it works only while the guardian has paused the
+    ///         policy: the criteria the provider delivered against are bound, and undoing that is an emergency step
+    ///         taken in the open, never a quiet edit (Olympix 5.1.1, 5.2.5).
     function clearCriteria(uint256 jobId) external onlyOwner {
         bytes32 cleared = jobCriteria[jobId];
         if (cleared == bytes32(0)) revert NothingRegistered();
-        if (uint8(IBnbCommerce(commerce).getJob(jobId).status) >= uint8(IBnbCommerce.JobStatus.Submitted)) revert NotOpen();
+        if (!paused && uint8(IBnbCommerce(commerce).getJob(jobId).status) >= uint8(IBnbCommerce.JobStatus.Submitted)) {
+            revert PauseRequired();
+        }
         delete jobCriteria[jobId];
         emit CriteriaCleared(jobId, cleared);
     }
