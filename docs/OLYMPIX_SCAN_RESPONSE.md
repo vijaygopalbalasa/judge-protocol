@@ -8,7 +8,7 @@ Fixes are on branch `olympix-findings`:
 
 - `57e3e39`: BNB policy and router.
 - `44aceba`: the Arc evaluators, the arbitrator and the reputation hook.
-- MUTATION_COMMIT: new tests for the mutants that survived.
+- `d37b137`: new tests for the mutants that survived (`contracts/test/MutationKills.t.sol`).
 
 For every fix, I first ran the new test against the code with that fix taken out, to see the test fail. The full
 suite passes, and so do the fork suites against Arc mainnet, Arc testnet, Base and the real BNB testnet kernel.
@@ -126,7 +126,30 @@ Verdict labels follow the report: True positive, False positive, Design decision
 
 ## Mutation testing
 
-MUTATION_SUMMARY
+The scan left 65 surviving mutants in Judge's own contracts (`src/`). We re-applied each one to the current source
+and ran the full suite: 64 are now killed. 63 are killed by the 55 new tests in `MutationKills.t.sol`, and one more is
+also killed by the 5.2.5 fix tests. One is equivalent: in `JudgeReputationHookV2.tally()`, `Tally memory` to
+`Tally storage` returns the same values and only costs different gas. None survived because the behaviour was
+wrong; the gaps were missing tests.
+
+The new tests cover:
+
+- every admin and lifecycle event, checked with all topics, data and emitter;
+- each owner, guardian and pause modifier, with its exact error;
+- the zero-address, signer and threshold checks;
+- the reentrancy guards on every settling entry point, using a counterparty that calls back into a second job;
+- the reputation hook's gas floors, checked against the EIP-150 63/64 rule.
+
+Two limits, stated plainly:
+
+- **Reentrancy guards.** Only the `JudgeEvaluator` case is reachable by a real client: it uses a hook attached
+  to the job. For the base-layout evaluator, the arbitrator and the router, the guards are defence in depth
+  against counterparties that are trusted and cannot call back today, so those tests use stand-in contracts.
+- **Gas floors.** Two `ATTRIBUTE_GAS` mutants lower the floor by under 3,200 gas. The test catches the constant
+  drifting from its formula; it does not show that the hook fails at the lower floor.
+
+By our count, Judge's own contracts go from 221 of 286 mutants killed (77%) to 285 of 286. Across all 376
+mutants, including the vendored escrow, that is 322 (86%).
 
 The 53 survivors in `vendor/erc8183-escrow/AgenticCommerce.sol` are in the vendored escrow and are out of scope
 for Judge's own suite.
