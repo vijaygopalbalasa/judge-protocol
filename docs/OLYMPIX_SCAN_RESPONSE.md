@@ -26,7 +26,7 @@ signature leaves the service only inside that relay transaction.
 **The ERC-8183 escrow is vendored, not ours.** It is `vendor/erc8183-escrow/AgenticCommerce.sol`, copied unchanged
 from ArcBounty's repository at `ef5d100`; its sha256 still matches the copy-time hash in its README. It is the
 escrow code Circle runs on Arc testnet and ArcBounty runs on Arc mainnet. Findings in that file are acknowledged
-here, not patched: Judge does not fork the escrow it serves. I will raise them with ArcBounty upstream, and the
+here, not patched: Judge does not fork the escrow it serves. They are raised with ArcBounty upstream (Sofiia7/ARC#54), and the
 vendored copy's README now lists them for anyone who deploys that escrow.
 
 Verdict labels follow the report: True positive, False positive, Design decision.
@@ -49,7 +49,7 @@ Verdict labels follow the report: True positive, False positive, Design decision
   `fund(jobId, expectedBudget, ...)`.
 - The vendored copy's README now tells deployers to approve exactly the agreed budget, and to prefer the current
   reference escrow where they can.
-- To be raised with ArcBounty upstream.
+- Raised with ArcBounty upstream: Sofiia7/ARC#54.
 
 **5.1.3 Signed verdicts not bound to latest revision or submission** (5 sites)
 
