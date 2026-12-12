@@ -59,6 +59,9 @@ Verdict labels follow the report: True positive, False positive, Design decision
 - New function `supersede(jobId)`: a judge signer or the owner records a per-job floor. Any verdict or ruling
   signed at or before that moment is then refused, so the judge voids the old one before signing a corrected one.
   A relayer can no longer apply a superseded verdict.
+- Limit: `supersede` is a call the judge makes. The judge service does not call it on its own yet when it re-judges
+  a job, so until that is wired in, the operator calls `supersede` before a corrected verdict is signed. Site a
+  (`VerdictBeforeSubmission`) needs no call.
 
 | Site | Contract | Change | Tests |
 |---|---|---|---|
