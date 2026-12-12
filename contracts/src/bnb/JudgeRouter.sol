@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.28;
 
 import "@openzeppelin/contracts/access/Ownable2Step.sol";
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
@@ -19,11 +19,12 @@ interface IJudgePolicy {
 ///         ERC8183_ROUTER_ADDRESS and ERC8183_POLICY_ADDRESS environment variables. This router keeps the official
 ///         router's public surface that the SDK uses (registerJob, settle, jobPolicy, policyWhitelist, markExpired)
 ///         and the same error names, and does nothing else.
-/// @dev The router's own hook logic never reverts for a kernel caller: the kernel bubbles a hook's revert, so a
-///      reverting hook would block the kernel's state change. A submit for a job this router does not know is
-///      simply ignored. The one revert that can reach the kernel is a whitelisted policy's own onSubmitted, which
-///      is deliberate: a broken policy fails loudly at submit, where it is noticed, instead of stranding a funded
-///      job silently until expiry. The router owner is the one who whitelists policies.
+/// @dev The kernel bubbles a hook's revert, so a reverting hook blocks the kernel's state change. The router uses
+///      that in exactly two places, both deliberate: fund reverts PolicyNotSet for a job with no bound policy (it
+///      could never be settled, so no money may enter it), and a whitelisted policy's own onSubmitted may revert,
+///      so a broken policy fails loudly at submit instead of stranding a funded job silently until expiry. Every
+///      other action, including a submit for a job this router does not know, passes. The router owner is the
+///      one who whitelists policies.
 contract JudgeRouter is IACPHook, ERC165, Ownable2Step, ReentrancyGuard {
     uint8 public constant PENDING = 0;
     uint8 public constant APPROVE = 1;
@@ -100,8 +101,12 @@ contract JudgeRouter is IACPHook, ERC165, Ownable2Step, ReentrancyGuard {
                            THE KERNEL'S HOOK
     //////////////////////////////////////////////////////////////*/
 
-    function beforeAction(uint256, bytes4, bytes calldata) external view override {
+    /// @dev Funding a job this router cannot settle is refused: without a bound policy settle could never act, and
+    ///      the client could take the provider's work and reclaim the escrow at expiry. This is the one place the
+    ///      router itself reverts for the kernel, and it stops the job before any money moves.
+    function beforeAction(uint256 jobId, bytes4 selector, bytes calldata) external view override {
         if (msg.sender != address(commerce)) revert NotCommerce();
+        if (selector == IBnbCommerce.fund.selector && jobPolicy[jobId] == address(0)) revert PolicyNotSet();
     }
 
     /// @dev On submit, tell the job's policy what the provider committed to. The kernel encodes submit's hook

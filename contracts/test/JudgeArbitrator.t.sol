@@ -689,9 +689,13 @@ contract JudgeArbitratorTest is Test {
         vm.stopPrank();
     }
 
-    function test_acceptRole_onlyOwnerOrPrincipal() public {
+    function test_acceptRole_onlyPrincipal() public {
         vm.prank(relayer);
-        vm.expectRevert(JudgeArbitrator.NotOwnerOrPrincipal.selector);
+        vm.expectRevert(JudgeArbitrator.NotPrincipal.selector);
+        arb.acceptRole();
+        // Olympix 5.2.6: the owner cannot time the handover either.
+        vm.prank(judgeOwner);
+        vm.expectRevert(JudgeArbitrator.NotPrincipal.selector);
         arb.acceptRole();
     }
 
@@ -702,7 +706,7 @@ contract JudgeArbitratorTest is Test {
         adapter.acceptArbitrator(); // the Safe holds the role again
         adapter.transferArbitrator(address(arb)); // and later delegates it once more
         vm.stopPrank();
-        vm.prank(judgeOwner);
+        vm.prank(safe);
         arb.acceptRole();
         assertEq(adapter.arbitrator(), address(arb));
         assertFalse(arb.handingBack());
@@ -728,5 +732,53 @@ contract JudgeArbitratorTest is Test {
         signers[0] = address(0);
         vm.expectRevert(JudgeArbitrator.ZeroAddress.selector);
         new JudgeArbitrator(address(adapter), safe, signers);
+    }
+
+    /* ----------------- Olympix scan of f0d67bc: 5.1.3c ----------------- */
+
+    // A judge that re-rules voids its earlier ruling first; the party it favoured can no longer apply it.
+    function test_olympix_5_1_3c_supersededRulingCannotBeApplied_latestDecides() public {
+        uint256 jobId = _disputedBounty(adapter);
+        JudgeArbitrator.Ruling memory oldPay = _ruling(jobId, true);
+        bytes memory oldSig = _sign(SIGNER_PK, oldPay);
+        vm.warp(block.timestamp + 30 minutes);
+        vm.prank(signer);
+        arb.supersede(jobId);
+        vm.prank(relayer);
+        vm.expectRevert(JudgeArbitrator.SupersededRuling.selector);
+        arb.resolve(oldPay, oldSig);
+        vm.warp(block.timestamp + 1);
+        JudgeArbitrator.Ruling memory refund = _ruling(jobId, false);
+        arb.resolve(refund, _sign(SIGNER_PK, refund));
+        assertTrue(_meta(jobId).resolved);
+    }
+
+    function test_olympix_5_1_3c_aRulingFromTheSupersedeSecondIsVoid() public {
+        uint256 jobId = _disputedBounty(adapter);
+        JudgeArbitrator.Ruling memory r = _ruling(jobId, true);
+        bytes memory sig = _sign(SIGNER_PK, r);
+        vm.prank(judgeOwner);
+        arb.supersede(jobId);
+        vm.expectRevert(JudgeArbitrator.SupersededRuling.selector);
+        arb.resolve(r, sig);
+    }
+
+    function test_olympix_5_1_3c_onlyAnActiveSignerOrTheOwnerCanSupersede() public {
+        uint256 jobId = _disputedBounty(adapter);
+        vm.prank(relayer);
+        vm.expectRevert(JudgeArbitrator.NotSignerOrOwner.selector);
+        arb.supersede(jobId);
+        // a signer still inside SIGNER_DELAY is not active yet
+        address fresh = makeAddr("freshSigner");
+        vm.prank(judgeOwner);
+        arb.addSigner(fresh);
+        vm.prank(fresh);
+        vm.expectRevert(JudgeArbitrator.NotSignerOrOwner.selector);
+        arb.supersede(jobId);
+        vm.expectEmit(true, false, false, true, address(arb));
+        emit JudgeArbitrator.RulingsSuperseded(jobId, uint64(block.timestamp));
+        vm.prank(signer);
+        arb.supersede(jobId);
+        assertEq(arb.rulingFloor(jobId), block.timestamp);
     }
 }

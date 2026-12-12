@@ -369,6 +369,49 @@ contract JudgeReputationHookV2Test is Test {
         assertEq(u, 1, "and marked as kept out of the registry");
     }
 
+    /// Olympix 5.2.1: the refused verdict stays queued, and anyone writes it once the approval is gone.
+    function test_olympix_5_2_1_aRefusedRejectIsQueued_andAnyoneWritesItOnceTheApprovalIsGone() public {
+        uint256 jobId = _submittedJob(provider, address(judge));
+        vm.prank(provider);
+        identity.approve(address(hook), providerAgent);
+        _rule(jobId, false);
+
+        (uint256 agentPlusOne, bool pass, bytes32 evidence) = hook.pendingFeedback(jobId);
+        assertEq(agentPlusOne, providerAgent + 1, "queued for the provider's agent");
+        assertFalse(pass);
+        assertEq(evidence, EVIDENCE);
+
+        // While the approval holds the registry still refuses, the retry reverts, and the verdict stays queued.
+        vm.prank(makeAddr("anyone"));
+        vm.expectRevert();
+        hook.retryFeedback(jobId);
+        (agentPlusOne,,) = hook.pendingFeedback(jobId);
+        assertEq(agentPlusOne, providerAgent + 1);
+
+        // The approval goes (revoked, or the agent moves on); any caller writes the REJECT.
+        vm.prank(provider);
+        identity.approve(address(0), providerAgent);
+        vm.prank(makeAddr("anyone"));
+        hook.retryFeedback(jobId);
+
+        assertEq(_written(providerAgent), 1, "the reject reached the registry");
+        (uint64 p, uint64 r, uint64 u) = _tally(hook, providerAgent);
+        assertEq(p, 0);
+        assertEq(r, 1);
+        assertEq(u, 0, "no longer marked as kept out");
+        (agentPlusOne,,) = hook.pendingFeedback(jobId);
+        assertEq(agentPlusOne, 0, "dequeued");
+        vm.expectRevert(JudgeReputationHookV2.NothingPending.selector);
+        hook.retryFeedback(jobId);
+    }
+
+    function test_olympix_5_2_1_aRecordedVerdictLeavesNothingToRetry() public {
+        uint256 jobId = _submittedJob(provider, address(judge));
+        _rule(jobId, true);
+        vm.expectRevert(JudgeReputationHookV2.NothingPending.selector);
+        hook.retryFeedback(jobId);
+    }
+
     function test_attributionIsConsumedOnce() public {
         uint256 jobId = _submittedJob(provider, address(judge));
         _rule(jobId, true);
@@ -726,6 +769,43 @@ contract JudgeReputationHookV2Test is Test {
                 (uint64 p, uint64 r, uint64 u) = _tally(hook, providerAgent);
                 assertEq(p + r, 1, "settled without its count");
                 assertEq(u, 0, "the registry write never runs short of gas");
+            } catch {
+                refused++;
+                assertEq(
+                    uint256(escrow.getJob(jobId).status),
+                    uint256(AgenticCommerce.JobStatus.Submitted),
+                    "a failed relay settles nothing"
+                );
+            }
+            vm.revertToState(snap);
+        }
+        assertGt(settled, 0, "some gas limit settles");
+        assertGt(refused, 0, "some gas limit is too low");
+    }
+
+    /// Olympix 5.2.1 follow-up: the refused-verdict queue is written after the registry call. Against a registry that
+    /// burns its whole allowance and reverts, every relay gas limit either settles the job with the verdict counted
+    /// and queued, or settles nothing.
+    function test_burningRegistry_everyRelayGasCountsAndQueuesOrSettlesNothing() public {
+        JudgeReputationHookV2 h = new JudgeReputationHookV2(
+            address(escrow), address(judge), address(identity), address(new GasBurningReputation())
+        );
+        vm.prank(provider);
+        h.linkAgent(providerAgent);
+        uint256 jobId = _submittedJobVia(h, provider);
+        JudgeEvaluator.Verdict memory v = _verdict(jobId, false);
+        bytes memory sig = _sign(v);
+        uint256 settled;
+        uint256 refused;
+        for (uint256 g = 300_000; g <= 1_500_000; g += 2_500) {
+            uint256 snap = vm.snapshotState();
+            try judge.relay{gas: g}(v, sig) {
+                settled++;
+                (uint64 p, uint64 r, uint64 u) = _tally(h, providerAgent);
+                assertEq(p + r, 1, "settled without its count");
+                assertEq(u, 1, "marked as kept out of the registry");
+                (uint256 queued,,) = h.pendingFeedback(jobId);
+                assertEq(queued, providerAgent + 1, "settled without queueing the refused verdict");
             } catch {
                 refused++;
                 assertEq(

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.28;
 
 import "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import "@openzeppelin/contracts/access/Ownable2Step.sol";
@@ -76,6 +76,9 @@ contract JudgeEvaluatorBaseLayout is ReentrancyGuard, Ownable2Step, EIP712 {
     /// @notice The latest verdict recorded per job (for audit / recomputation).
     mapping(uint256 => Verdict) public verdicts;
 
+    /// @notice Verdicts for a job signed at or before this time are void (see supersede). 0 = none voided.
+    mapping(uint256 => uint64) public verdictFloor;
+
     /// @notice Count of verdicts issued, for cheap analytics.
     uint256 public verdictCount;
     uint256 public completedCount;
@@ -87,6 +90,7 @@ contract JudgeEvaluatorBaseLayout is ReentrancyGuard, Ownable2Step, EIP712 {
 
     event CriteriaRegistered(uint256 indexed jobId, bytes32 criteriaHash);
     event CriteriaCleared(uint256 indexed jobId, bytes32 criteriaHash);
+    event VerdictsSuperseded(uint256 indexed jobId, uint64 floor);
     event VerdictSubmitted(
         uint256 indexed jobId,
         bool indexed pass,
@@ -120,6 +124,10 @@ contract JudgeEvaluatorBaseLayout is ReentrancyGuard, Ownable2Step, EIP712 {
     error NotThisJudge();
     error NothingRegistered();
     error RenounceDisabled();
+    error ZeroCriteria();
+    error SupersededVerdict();
+    error PauseRequired();
+    error VerdictBeforeSubmission();
 
     /*//////////////////////////////////////////////////////////////
                               MODIFIERS
@@ -140,7 +148,7 @@ contract JudgeEvaluatorBaseLayout is ReentrancyGuard, Ownable2Step, EIP712 {
     //////////////////////////////////////////////////////////////*/
 
     /// @param _acp      The ACP escrow contract address (Circle canonical on Arc).
-    /// @param _guardian Guardian address able to pause + rotate signers.
+    /// @param _guardian Guardian address able to pause and unpause verdict submission (only the owner rotates signers).
     constructor(address _acp, address _guardian, address[] memory initialSigners)
         Ownable(msg.sender)
         EIP712("JudgeEvaluator", "1")
@@ -172,10 +180,12 @@ contract JudgeEvaluatorBaseLayout is ReentrancyGuard, Ownable2Step, EIP712 {
     ///         Also refused while paused (so a leaked signer key cannot bind criteria in the window
     ///         between the guardian's pause and the owner's rotation) and for jobs that do not name
     ///         this judge as their evaluator.
+    ///         A zero hash is refused with ZeroCriteria: it would bind nothing.
     function registerCriteria(uint256 jobId, bytes32 criteriaHash) external whenNotPaused {
         if (!isSigner[msg.sender] && msg.sender != owner()) revert NotSigner();
+        if (criteriaHash == bytes32(0)) revert ZeroCriteria();
         if (jobCriteria[jobId] != bytes32(0)) revert AlreadyRegistered();
-        (IACP.JobStatus status, address evaluator) = _jobState(jobId);
+        (IACP.JobStatus status, address evaluator,) = _jobState(jobId);
         if (evaluator != address(this)) revert NotThisJudge();
         if (uint8(status) >= uint8(IACP.JobStatus.Submitted)) revert NotOpen();
         jobCriteria[jobId] = criteriaHash;
@@ -226,7 +236,7 @@ contract JudgeEvaluatorBaseLayout is ReentrancyGuard, Ownable2Step, EIP712 {
     }
 
     function _resolve(Verdict calldata v, address signer) internal {
-        (IACP.JobStatus status, address evaluator) = _jobState(v.jobId);
+        (IACP.JobStatus status, address evaluator, uint256 submittedAt) = _jobState(v.jobId);
 
         // 3. Job must be awaiting evaluation and must name THIS contract as its
         //    evaluator (otherwise complete/reject would revert on the ACP side).
@@ -239,6 +249,10 @@ contract JudgeEvaluatorBaseLayout is ReentrancyGuard, Ownable2Step, EIP712 {
         // Check future first to avoid underflow in the age computation.
         if (v.timestamp > block.timestamp) revert StaleVerdict();
         if (block.timestamp - v.timestamp > 1 days) revert StaleVerdict();
+        // A signer re-judged and voided earlier verdicts for this job (supersede): only a later one counts.
+        if (v.timestamp <= verdictFloor[v.jobId]) revert SupersededVerdict();
+        // A verdict signed before the provider submitted cannot have judged this submission.
+        if (v.timestamp < submittedAt) revert VerdictBeforeSubmission();
 
         // 4. Bind verdict to the registered criteria, if any was registered.
         bytes32 registered = jobCriteria[v.jobId];
@@ -288,14 +302,28 @@ contract JudgeEvaluatorBaseLayout is ReentrancyGuard, Ownable2Step, EIP712 {
                               ADMIN / GUARDIAN
     //////////////////////////////////////////////////////////////*/
 
-    /// @notice Recovery for criteria a leaked signer key registered before the guardian paused. The owner,
-    ///         who also controls the signer set, can clear a job's registration; the job's criteria are then
-    ///         bound by its immutable description alone. Emits the hash it cleared.
+    /// @notice Recovery for criteria a leaked signer key registered. The owner, who also controls the signer set,
+    ///         can clear a job's registration; the job's criteria are then bound by its immutable description alone.
+    ///         Before submission this works at any time; after it, only while the guardian has paused this contract.
+    ///         Emits the hash it cleared.
     function clearCriteria(uint256 jobId) external onlyOwner {
         bytes32 cleared = jobCriteria[jobId];
         if (cleared == bytes32(0)) revert NothingRegistered();
+        // After submission the criteria a provider delivered against are bound: clearing them then is an emergency
+        // step that needs the guardian's pause, so it happens in the open with no relay racing it (Olympix 5.2.5).
+        (IACP.JobStatus status,,) = _jobState(jobId);
+        if (!paused && uint8(status) >= uint8(IACP.JobStatus.Submitted)) revert PauseRequired();
         delete jobCriteria[jobId];
         emit CriteriaCleared(jobId, cleared);
+    }
+
+    /// @notice A signer (or the owner) voids every verdict for `jobId` signed up to now, before signing a corrected
+    ///         one, so a superseded verdict cannot be relayed later (Olympix 5.1.3). Only a verdict with a later
+    ///         timestamp can then settle the job. A rogue signer gains nothing here it does not already have.
+    function supersede(uint256 jobId) external {
+        if (!isSigner[msg.sender] && msg.sender != owner()) revert NotSigner();
+        verdictFloor[jobId] = uint64(block.timestamp);
+        emit VerdictsSuperseded(jobId, uint64(block.timestamp));
     }
 
     /// @notice Disabled: without an owner no signer could ever be rotated or revoked again. Ownership moves
@@ -372,11 +400,15 @@ contract JudgeEvaluatorBaseLayout is ReentrancyGuard, Ownable2Step, EIP712 {
 
     error UnreadableJob();
 
-    function _jobState(uint256 jobId) internal view returns (IACP.JobStatus status, address evaluator) {
+    function _jobState(uint256 jobId)
+        internal
+        view
+        returns (IACP.JobStatus status, address evaluator, uint256 submittedAt)
+    {
         (bool ok, bytes memory ret) = address(acp).staticcall(abi.encodeWithSignature("getJob(uint256)", jobId));
         if (!ok) revert UnreadableJob();
         BaseJob memory j = abi.decode(ret, (BaseJob));
         if (j.status > uint8(IACP.JobStatus.Expired)) revert UnreadableJob();
-        return (IACP.JobStatus(j.status), j.evaluator);
+        return (IACP.JobStatus(j.status), j.evaluator, j.submittedAt);
     }
 }

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.28;
 
 import "@openzeppelin/contracts/access/Ownable2Step.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import "../interfaces/IBnbCommerce.sol";
+import {IJudgePolicy} from "./JudgeRouter.sol";
 
 interface IJobPolicySource {
     function jobPolicy(uint256 jobId) external view returns (address);
@@ -24,7 +25,7 @@ interface IJobPolicySource {
 /// @dev `check` is a view, as the router requires, so nothing is stored at settlement; the router records the
 ///      verdict and reason (the evidenceHash) in its JobSettled event. onSubmitted records the deliverable so a
 ///      verdict can be bound to it even if the kernel's job record is not readable from the policy.
-contract JudgeDeterministicPolicy is Ownable2Step, EIP712 {
+contract JudgeDeterministicPolicy is IJudgePolicy, Ownable2Step, EIP712 {
     using ECDSA for bytes32;
 
     /// Mirrors JudgeEvaluator.Verdict field for field, so the judge service signs one shape for both chains.
@@ -67,12 +68,16 @@ contract JudgeDeterministicPolicy is Ownable2Step, EIP712 {
     /// @notice Optional per-job commitment to the acceptance criteria, written by a judge signer before submission.
     ///         When set, only a verdict that carries this criteriaHash can settle the job.
     mapping(uint256 => bytes32) public jobCriteria;
+    /// @notice Verdicts for a job signed at or before this time are void (see supersede). 0 = none voided.
+    mapping(uint256 => uint64) public verdictFloor;
 
     event SignerUpdated(address indexed signer, bool allowed);
     event GuardianUpdated(address indexed guardian);
     event Paused(bool paused);
     event SubmissionRecorded(uint256 indexed jobId, bytes32 deliverable);
     event CriteriaRegistered(uint256 indexed jobId, bytes32 criteriaHash);
+    event CriteriaCleared(uint256 indexed jobId, bytes32 criteriaHash);
+    event VerdictsSuperseded(uint256 indexed jobId, uint64 floor);
 
     error NotRouter();
     error NotGuardian();
@@ -84,6 +89,8 @@ contract JudgeDeterministicPolicy is Ownable2Step, EIP712 {
     error AlreadyRegistered();
     error NotThisPolicy();
     error NotOpen();
+    error NothingRegistered();
+    error PauseRequired();
 
     modifier onlyRouter() {
         if (msg.sender != router) revert NotRouter();
@@ -115,7 +122,7 @@ contract JudgeDeterministicPolicy is Ownable2Step, EIP712 {
     //////////////////////////////////////////////////////////////*/
 
     /// @notice Called by the router from the kernel's submit hook. Records what the provider committed to.
-    function onSubmitted(uint256 jobId, bytes32 deliverable, bytes calldata) external onlyRouter {
+    function onSubmitted(uint256 jobId, bytes32 deliverable, bytes calldata) external override onlyRouter {
         submitted[jobId] = deliverable;
         submittedAt[jobId] = uint64(block.timestamp);
         emit SubmissionRecorded(jobId, deliverable);
@@ -138,6 +145,28 @@ contract JudgeDeterministicPolicy is Ownable2Step, EIP712 {
     }
 
     /// @notice No time-based approval: a job settles only on a Judge verdict (or expires on the kernel).
+    /// @notice Owner recovery for a wrong criteria hash (a mistaken or since-revoked signer's). Before submission it
+    ///         works at any time. After the provider has submitted it works only while the guardian has paused the
+    ///         policy: the criteria the provider delivered against are bound, and undoing that is an emergency step
+    ///         taken in the open, never a quiet edit (Olympix 5.1.1, 5.2.5).
+    function clearCriteria(uint256 jobId) external onlyOwner {
+        bytes32 cleared = jobCriteria[jobId];
+        if (cleared == bytes32(0)) revert NothingRegistered();
+        if (!paused && uint8(IBnbCommerce(commerce).getJob(jobId).status) >= uint8(IBnbCommerce.JobStatus.Submitted)) {
+            revert PauseRequired();
+        }
+        delete jobCriteria[jobId];
+        emit CriteriaCleared(jobId, cleared);
+    }
+
+    /// @notice A signer (or the owner) voids every verdict for `jobId` signed up to now, before signing a corrected
+    ///         one, so a superseded verdict cannot be relayed later. Only verdicts with a later timestamp count.
+    function supersede(uint256 jobId) external {
+        if (!isSigner[msg.sender] && msg.sender != owner()) revert NotSigner();
+        verdictFloor[jobId] = uint64(block.timestamp);
+        emit VerdictsSuperseded(jobId, uint64(block.timestamp));
+    }
+
     function disputeWindow() external pure returns (uint64) {
         return 0;
     }
@@ -149,7 +178,7 @@ contract JudgeDeterministicPolicy is Ownable2Step, EIP712 {
     ///         job is untouched (the fuzz test holds that for arbitrary bytes).
     /// @return verdict APPROVE or REJECT when the evidence carries a valid verdict for this job, else PENDING.
     /// @return reason  The verdict's evidenceHash (the recomputable commitment), or zero when PENDING.
-    function check(uint256 jobId, bytes calldata evidence) external view returns (uint8 verdict, bytes32 reason) {
+    function check(uint256 jobId, bytes calldata evidence) external view override returns (uint8 verdict, bytes32 reason) {
         if (paused) return (PENDING, bytes32(0));
         if (evidence.length < 32 * 10) return (PENDING, bytes32(0)); // 8 verdict words, the signature's offset and its length
         (Verdict memory v, bytes memory sig) = abi.decode(evidence, (Verdict, bytes));
@@ -162,6 +191,7 @@ contract JudgeDeterministicPolicy is Ownable2Step, EIP712 {
         if (v.timestamp > block.timestamp) return (PENDING, bytes32(0)); // a verdict cannot be from the future
         if (v.timestamp + MAX_VERDICT_AGE < block.timestamp) return (PENDING, bytes32(0));
         if (v.timestamp < submittedAt[jobId]) return (PENDING, bytes32(0)); // judged before this submission existed
+        if (v.timestamp <= verdictFloor[jobId]) return (PENDING, bytes32(0)); // superseded by a later verdict
         (address recovered, ECDSA.RecoverError err,) = _hashTypedDataV4(_hashVerdict(v)).tryRecover(sig);
         if (err != ECDSA.RecoverError.NoError || !isSigner[recovered]) return (PENDING, bytes32(0));
         return (v.pass ? APPROVE : REJECT, v.evidenceHash);

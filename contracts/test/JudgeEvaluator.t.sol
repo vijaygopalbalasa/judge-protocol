@@ -409,13 +409,73 @@ contract JudgeEvaluatorTest is Test {
         vm.prank(signer);
         vm.expectRevert(); // Ownable: a signer is not the owner
         judge.clearCriteria(jobId);
+        // The job is Submitted, so clearing needs the guardian's pause first (Olympix 5.2.5).
+        vm.expectRevert(JudgeEvaluator.PauseRequired.selector);
+        judge.clearCriteria(jobId);
+        vm.prank(guardian);
+        judge.setPaused(true);
         vm.expectEmit(true, false, false, true);
         emit JudgeEvaluator.CriteriaCleared(jobId, keccak256("poison"));
         judge.clearCriteria(jobId);
         assertEq(judge.jobCriteria(jobId), bytes32(0));
         vm.expectRevert(JudgeEvaluator.NothingRegistered.selector);
         judge.clearCriteria(jobId);
+        vm.prank(guardian);
+        judge.setPaused(false);
         judge.relay(v, sig);
         assertEq(uint8(acp.getJob(jobId).status), uint8(IACP.JobStatus.Completed));
+    }
+
+    /* --------------- Olympix scan of f0d67bc: 5.1.3b/e, 5.2.5 ---------------- */
+
+    // 5.1.3b/e: a signer voids earlier verdicts before re-judging; the superseded PASS can no longer settle.
+    function test_olympix_5_1_3_supersededVerdictCannotBeRelayed_latestDecides() public {
+        uint256 jobId = _toSubmitted();
+        JudgeEvaluator.Verdict memory oldPass = _verdict(jobId, true);
+        bytes memory oldSig = _sign(oldPass);
+        vm.warp(block.timestamp + 10 minutes);
+        vm.prank(signer);
+        judge.supersede(jobId);
+        vm.expectRevert(JudgeEvaluator.SupersededVerdict.selector);
+        vm.prank(provider);
+        judge.relay(oldPass, oldSig);
+        vm.warp(block.timestamp + 1);
+        JudgeEvaluator.Verdict memory newReject = _verdict(jobId, false);
+        judge.relay(newReject, _sign(newReject));
+        assertEq(uint8(acp.getJob(jobId).status), uint8(IACP.JobStatus.Rejected));
+    }
+
+    function test_olympix_5_1_3_aVerdictFromTheSupersedeSecondIsVoid() public {
+        uint256 jobId = _toSubmitted();
+        JudgeEvaluator.Verdict memory v = _verdict(jobId, true);
+        bytes memory sig = _sign(v);
+        judge.supersede(jobId); // the owner may supersede too
+        vm.expectRevert(JudgeEvaluator.SupersededVerdict.selector);
+        judge.relay(v, sig);
+    }
+
+    function test_olympix_5_1_3_onlyASignerOrTheOwnerCanSupersede() public {
+        uint256 jobId = _toSubmitted();
+        vm.prank(provider);
+        vm.expectRevert(JudgeEvaluator.NotSigner.selector);
+        judge.supersede(jobId);
+        vm.expectEmit(true, false, false, true);
+        emit JudgeEvaluator.VerdictsSuperseded(jobId, uint64(block.timestamp));
+        vm.prank(signer);
+        judge.supersede(jobId);
+        assertEq(judge.verdictFloor(jobId), block.timestamp);
+    }
+
+    // 5.2.5: clearing criteria is free before submission and needs the guardian's pause after it.
+    function test_olympix_5_2_5_clearBeforeSubmissionNeedsNoPause() public {
+        vm.prank(client);
+        uint256 jobId = acp.createJob(provider, address(judge), block.timestamp + 1 days, "job", address(0));
+        vm.prank(signer);
+        judge.registerCriteria(jobId, keccak256("poison"));
+        judge.clearCriteria(jobId);
+        assertEq(judge.jobCriteria(jobId), bytes32(0));
+        vm.prank(signer);
+        judge.registerCriteria(jobId, CRITERIA);
+        assertEq(judge.jobCriteria(jobId), CRITERIA);
     }
 }

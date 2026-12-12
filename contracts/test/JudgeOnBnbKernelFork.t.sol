@@ -160,24 +160,22 @@ contract JudgeOnBnbKernelFork is Test {
         assertEq(uint8(commerce.getJob(jobId).status), uint8(IBnbCommerce.JobStatus.Completed));
     }
 
-    function test_hooksNeverBlockTheKernelAndExpiryRefundsAnUnsettledJob() public {
+    function test_theKernelRefusesToFundAnUnregisteredJob_andExpiryRefundsAnUnsettledOne() public {
         vm.skip(!forked);
-        // A job naming the router as evaluator and hook but never registered: every kernel step still goes through,
-        // nothing can settle it, and the kernel's own claimRefund returns the escrow after expiry.
+        // A job naming the router as evaluator and hook but never registered cannot be funded (Olympix 5.1.4): the
+        // router's beforeAction reverts and the real kernel bubbles it, so no money enters a job nothing can settle.
         vm.prank(client);
-        uint256 jobId = commerce.createJob(provider, address(router), block.timestamp + 1 days, "job", address(router));
+        uint256 lost = commerce.createJob(provider, address(router), block.timestamp + 1 days, "job", address(router));
         vm.prank(provider);
-        commerce.setBudget(jobId, BUDGET, "");
+        commerce.setBudget(lost, BUDGET, "");
         vm.prank(client);
-        commerce.fund(jobId, BUDGET, "");
-        vm.prank(provider);
-        commerce.submit(jobId, DELIVERABLE, "");
-        assertEq(policy.submitted(jobId), bytes32(0), "unregistered: the policy recorded nothing");
-        bytes memory good = _evidence(_verdict(jobId, true), signerKey);
         vm.expectRevert(JudgeRouter.PolicyNotSet.selector);
-        router.settle(jobId, good);
+        commerce.fund(lost, BUDGET, "");
+
+        // A registered job nobody settles: the kernel's own claimRefund returns the escrow after expiry.
+        uint256 jobId = _submittedJob();
         uint256 before = token.balanceOf(client);
-        vm.warp(block.timestamp + 1 days + 1);
+        vm.warp(block.timestamp + 7 days + 1);
         commerce.claimRefund(jobId);
         assertEq(token.balanceOf(client) - before, BUDGET);
         router.markExpired(jobId);

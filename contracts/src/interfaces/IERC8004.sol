@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.28;
 
 /// @notice The part of the ERC-8004 IdentityRegistry (v2.0.0, as deployed) that JudgeReputationHookV2 reads.
 interface IERC8004Identity {

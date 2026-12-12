@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.28;
 
 /// @notice The ERC-8183 kernel as BNB Chain's bnbagent-sdk deploys it (AgenticCommerceUpgradeable, BSC mainnet
 ///         proxy 0xea4daa3100a767e86fded867729ae7446476eba6, implementation 0xe8d47866e2cc3dcaa50f0ad980355695b2f1d533,
