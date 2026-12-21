@@ -6,6 +6,7 @@
 // commits to. We fetch it, record the raw bytes hash, and run checkers.
 
 import fs from "node:fs";
+import { decodeBase64 } from "./base64.js";
 import path from "node:path";
 import crypto from "node:crypto";
 import { keccak256, toHex } from "viem";
@@ -31,7 +32,7 @@ export function decodeDataUri(uri) {
   const comma = uri.indexOf(",");
   if (!uri.startsWith("data:") || comma < 0) throw new FetchError("BAD_DATA_URI", "malformed data URI (no comma)");
   const meta = uri.slice(5, comma), body = uri.slice(comma + 1);
-  if (/;base64$/i.test(meta)) return Buffer.from(body, "base64");
+  if (/;base64$/i.test(meta)) return decodeBase64(body);
   const bytes = [];
   for (let i = 0; i < body.length; i++) {
     if (body[i] === "%" && /^[0-9a-fA-F]{2}$/.test(body.slice(i + 1, i + 3))) { bytes.push(parseInt(body.slice(i + 1, i + 3), 16)); i += 2; continue; }
