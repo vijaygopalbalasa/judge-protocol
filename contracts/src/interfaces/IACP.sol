@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.28;
 
 /// @notice Minimal interface to the ERC-8183 (Agentic Commerce Protocol) escrow
 ///         contract. Matches Circle's canonical Arc testnet deployment and the

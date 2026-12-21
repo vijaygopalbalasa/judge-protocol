@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity 0.8.28;
 
 import "@openzeppelin/contracts/access/Ownable2Step.sol";
 import "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 import "@openzeppelin/contracts/utils/cryptography/EIP712.sol";
 import "../interfaces/IBnbCommerce.sol";
+import {IJudgePolicy} from "./JudgeRouter.sol";
 
 interface IJobPolicySource {
     function jobPolicy(uint256 jobId) external view returns (address);
@@ -24,7 +25,7 @@ interface IJobPolicySource {
 /// @dev `check` is a view, as the router requires, so nothing is stored at settlement; the router records the
 ///      verdict and reason (the evidenceHash) in its JobSettled event. onSubmitted records the deliverable so a
 ///      verdict can be bound to it even if the kernel's job record is not readable from the policy.
-contract JudgeDeterministicPolicy is Ownable2Step, EIP712 {
+contract JudgeDeterministicPolicy is IJudgePolicy, Ownable2Step, EIP712 {
     using ECDSA for bytes32;
 
     /// Mirrors JudgeEvaluator.Verdict field for field, so the judge service signs one shape for both chains.
@@ -115,7 +116,7 @@ contract JudgeDeterministicPolicy is Ownable2Step, EIP712 {
     //////////////////////////////////////////////////////////////*/
 
     /// @notice Called by the router from the kernel's submit hook. Records what the provider committed to.
-    function onSubmitted(uint256 jobId, bytes32 deliverable, bytes calldata) external onlyRouter {
+    function onSubmitted(uint256 jobId, bytes32 deliverable, bytes calldata) external override onlyRouter {
         submitted[jobId] = deliverable;
         submittedAt[jobId] = uint64(block.timestamp);
         emit SubmissionRecorded(jobId, deliverable);
@@ -149,7 +150,7 @@ contract JudgeDeterministicPolicy is Ownable2Step, EIP712 {
     ///         job is untouched (the fuzz test holds that for arbitrary bytes).
     /// @return verdict APPROVE or REJECT when the evidence carries a valid verdict for this job, else PENDING.
     /// @return reason  The verdict's evidenceHash (the recomputable commitment), or zero when PENDING.
-    function check(uint256 jobId, bytes calldata evidence) external view returns (uint8 verdict, bytes32 reason) {
+    function check(uint256 jobId, bytes calldata evidence) external view override returns (uint8 verdict, bytes32 reason) {
         if (paused) return (PENDING, bytes32(0));
         if (evidence.length < 32 * 10) return (PENDING, bytes32(0)); // 8 verdict words, the signature's offset and its length
         (Verdict memory v, bytes memory sig) = abi.decode(evidence, (Verdict, bytes));
