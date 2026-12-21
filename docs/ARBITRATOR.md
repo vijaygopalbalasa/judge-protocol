@@ -35,8 +35,11 @@ only once in BountyAdapter V4.7 (every exit from a dispute also sets `resolved`)
 1. Judge deploys `JudgeArbitrator(adapter, principal, signers)`, where `principal` is the address that holds the
    adapter's arbitrator role today (ArcBounty's Safe on mainnet) and `signers` are Judge's ruling keys.
 2. ArcBounty's current arbitrator calls `adapter.transferArbitrator(<JudgeArbitrator>)`.
-3. ArcBounty (the principal) or Judge (the owner) calls `JudgeArbitrator.acceptRole()`, which completes the
-   adapter's two-step handover.
+3. ArcBounty (the principal), and only the principal, calls `JudgeArbitrator.acceptRole()`, which completes the
+   adapter's two-step handover. Before it does, it reviews the signers active at that moment
+   (`signerActiveFrom`, `SignerAdded` events): those keys can rule from the first block the role lands.
+   (Judge's owner could also accept until the Olympix scan of Dec 2026; that is removed, so the owner cannot
+   time the handover.)
 4. Check that `adapter.arbitrator()` now returns the JudgeArbitrator address.
 
 ## Settling a dispute

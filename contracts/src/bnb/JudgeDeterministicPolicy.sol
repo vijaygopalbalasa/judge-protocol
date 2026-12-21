@@ -68,12 +68,16 @@ contract JudgeDeterministicPolicy is IJudgePolicy, Ownable2Step, EIP712 {
     /// @notice Optional per-job commitment to the acceptance criteria, written by a judge signer before submission.
     ///         When set, only a verdict that carries this criteriaHash can settle the job.
     mapping(uint256 => bytes32) public jobCriteria;
+    /// @notice Verdicts for a job signed at or before this time are void (see supersede). 0 = none voided.
+    mapping(uint256 => uint64) public verdictFloor;
 
     event SignerUpdated(address indexed signer, bool allowed);
     event GuardianUpdated(address indexed guardian);
     event Paused(bool paused);
     event SubmissionRecorded(uint256 indexed jobId, bytes32 deliverable);
     event CriteriaRegistered(uint256 indexed jobId, bytes32 criteriaHash);
+    event CriteriaCleared(uint256 indexed jobId, bytes32 criteriaHash);
+    event VerdictsSuperseded(uint256 indexed jobId, uint64 floor);
 
     error NotRouter();
     error NotGuardian();
@@ -85,6 +89,8 @@ contract JudgeDeterministicPolicy is IJudgePolicy, Ownable2Step, EIP712 {
     error AlreadyRegistered();
     error NotThisPolicy();
     error NotOpen();
+    error NothingRegistered();
+    error PauseRequired();
 
     modifier onlyRouter() {
         if (msg.sender != router) revert NotRouter();
@@ -139,6 +145,28 @@ contract JudgeDeterministicPolicy is IJudgePolicy, Ownable2Step, EIP712 {
     }
 
     /// @notice No time-based approval: a job settles only on a Judge verdict (or expires on the kernel).
+    /// @notice Owner recovery for a wrong criteria hash (a mistaken or since-revoked signer's). Before submission it
+    ///         works at any time. After the provider has submitted it works only while the guardian has paused the
+    ///         policy: the criteria the provider delivered against are bound, and undoing that is an emergency step
+    ///         taken in the open, never a quiet edit (Olympix 5.1.1, 5.2.5).
+    function clearCriteria(uint256 jobId) external onlyOwner {
+        bytes32 cleared = jobCriteria[jobId];
+        if (cleared == bytes32(0)) revert NothingRegistered();
+        if (!paused && uint8(IBnbCommerce(commerce).getJob(jobId).status) >= uint8(IBnbCommerce.JobStatus.Submitted)) {
+            revert PauseRequired();
+        }
+        delete jobCriteria[jobId];
+        emit CriteriaCleared(jobId, cleared);
+    }
+
+    /// @notice A signer (or the owner) voids every verdict for `jobId` signed up to now, before signing a corrected
+    ///         one, so a superseded verdict cannot be relayed later. Only verdicts with a later timestamp count.
+    function supersede(uint256 jobId) external {
+        if (!isSigner[msg.sender] && msg.sender != owner()) revert NotSigner();
+        verdictFloor[jobId] = uint64(block.timestamp);
+        emit VerdictsSuperseded(jobId, uint64(block.timestamp));
+    }
+
     function disputeWindow() external pure returns (uint64) {
         return 0;
     }
@@ -163,6 +191,7 @@ contract JudgeDeterministicPolicy is IJudgePolicy, Ownable2Step, EIP712 {
         if (v.timestamp > block.timestamp) return (PENDING, bytes32(0)); // a verdict cannot be from the future
         if (v.timestamp + MAX_VERDICT_AGE < block.timestamp) return (PENDING, bytes32(0));
         if (v.timestamp < submittedAt[jobId]) return (PENDING, bytes32(0)); // judged before this submission existed
+        if (v.timestamp <= verdictFloor[jobId]) return (PENDING, bytes32(0)); // superseded by a later verdict
         (address recovered, ECDSA.RecoverError err,) = _hashTypedDataV4(_hashVerdict(v)).tryRecover(sig);
         if (err != ECDSA.RecoverError.NoError || !isSigner[recovered]) return (PENDING, bytes32(0));
         return (v.pass ? APPROVE : REJECT, v.evidenceHash);

@@ -440,19 +440,23 @@ contract JudgeDeterministicPolicyTest is Test {
         assertEq(usdc.balanceOf(provider), BUDGET);
     }
 
-    function test_hooksNeverBlockTheKernelForJobsTheRouterDoesNotKnow() public {
-        // A job naming the router as hook but never registered: every kernel action still goes through.
+    function test_anUnregisteredJobCannotBeFunded_otherKernelActionsPass() public {
+        // A job naming the router as hook but never registered: createJob and setBudget go through, fund is refused
+        // (Olympix 5.1.4: such a job could never be settled), and the client can still register and then fund.
         vm.prank(client);
         uint256 jobId = commerce.createJob(provider, address(router), block.timestamp + 7 days, "job", address(router));
         vm.prank(provider);
         commerce.setBudget(jobId, BUDGET, "");
         vm.prank(client);
+        vm.expectRevert(JudgeRouter.PolicyNotSet.selector);
         commerce.fund(jobId, BUDGET, "");
-        vm.prank(provider);
-        commerce.submit(jobId, DELIVERABLE, "");
-        assertEq(policy.submitted(jobId), bytes32(0), "nothing recorded for an unregistered job");
         vm.expectRevert(JudgeRouter.PolicyNotSet.selector);
         router.settle(jobId, "");
+        vm.prank(client);
+        router.registerJob(jobId, address(policy));
+        vm.prank(client);
+        commerce.fund(jobId, BUDGET, "");
+        assertEq(uint8(commerce.getJob(jobId).status), uint8(IBnbCommerce.JobStatus.Funded));
     }
 
     function test_onlyTheKernelMayCallTheHooks() public {

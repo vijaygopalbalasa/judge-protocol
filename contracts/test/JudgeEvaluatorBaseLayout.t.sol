@@ -165,4 +165,70 @@ contract JudgeEvaluatorBaseLayoutTest is Test {
         plain.submitVerdict(v, sig);
         assertEq(uint8(escrow.getJob(jobId).status), uint8(ERC8183.JobStatus.Submitted), "nothing moved");
     }
+
+    /* ----------- Olympix scan of f0d67bc: 5.1.3a, 5.2.5 (base layout) ---------- */
+
+    // 5.1.3a: a verdict signed before the provider submitted cannot settle the job.
+    function test_olympix_5_1_3a_preSubmissionVerdictIsRefused() public {
+        uint256 jobId = _funded(address(judge));
+        JudgeEvaluatorBaseLayout.Verdict memory early = _verdict(jobId, true);
+        bytes memory earlySig = _sign(early);
+        vm.warp(block.timestamp + 5 minutes);
+        _submit(jobId);
+        vm.expectRevert(JudgeEvaluatorBaseLayout.VerdictBeforeSubmission.selector);
+        judge.relay(early, earlySig);
+        JudgeEvaluatorBaseLayout.Verdict memory onTime = _verdict(jobId, true);
+        judge.relay(onTime, _sign(onTime));
+    }
+
+    function test_olympix_5_1_3a_aVerdictFromTheSubmissionSecondCounts() public {
+        uint256 jobId = _funded(address(judge));
+        _submit(jobId);
+        JudgeEvaluatorBaseLayout.Verdict memory v = _verdict(jobId, false);
+        judge.relay(v, _sign(v));
+    }
+
+    function test_olympix_5_1_3a_supersededVerdictCannotBeRelayed() public {
+        uint256 jobId = _funded(address(judge));
+        _submit(jobId);
+        JudgeEvaluatorBaseLayout.Verdict memory oldPass = _verdict(jobId, true);
+        bytes memory oldSig = _sign(oldPass);
+        vm.warp(block.timestamp + 1 hours);
+        vm.prank(signer);
+        judge.supersede(jobId);
+        vm.expectRevert(JudgeEvaluatorBaseLayout.SupersededVerdict.selector);
+        judge.relay(oldPass, oldSig);
+        vm.prank(provider);
+        vm.expectRevert(JudgeEvaluatorBaseLayout.NotSigner.selector);
+        judge.supersede(jobId);
+        vm.warp(block.timestamp + 1);
+        JudgeEvaluatorBaseLayout.Verdict memory newReject = _verdict(jobId, false);
+        judge.relay(newReject, _sign(newReject));
+    }
+
+    // 5.2.5: after submission, clearing registered criteria needs the guardian's pause.
+    function test_olympix_5_2_5_clearAfterSubmissionNeedsThePause() public {
+        uint256 jobId = _funded(address(judge));
+        vm.prank(signer);
+        judge.registerCriteria(jobId, keccak256("poison"));
+        _submit(jobId);
+        vm.expectRevert(JudgeEvaluatorBaseLayout.PauseRequired.selector);
+        judge.clearCriteria(jobId);
+        vm.prank(guardian);
+        judge.setPaused(true);
+        judge.clearCriteria(jobId);
+        assertEq(judge.jobCriteria(jobId), bytes32(0));
+        vm.prank(guardian);
+        judge.setPaused(false);
+        JudgeEvaluatorBaseLayout.Verdict memory v = _verdict(jobId, true);
+        judge.relay(v, _sign(v));
+    }
+
+    function test_olympix_5_2_5_clearBeforeSubmissionNeedsNoPause() public {
+        uint256 jobId = _funded(address(judge));
+        vm.prank(signer);
+        judge.registerCriteria(jobId, keccak256("poison"));
+        judge.clearCriteria(jobId);
+        assertEq(judge.jobCriteria(jobId), bytes32(0));
+    }
 }
