@@ -3,6 +3,8 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { fakeChain } from './helpers/fake-chain.mjs';
+import { readFileSync } from 'node:fs';
+import { decodeBase64 as serviceDecode } from '../../judge-service/src/base64.js';
 import { synthJob, dataUri, keccak256 } from './helpers/synth.mjs';
 
 const app = await import('../app.js');
@@ -17,19 +19,19 @@ async function verify(jobs, id, opts = {}, pasted) {
 const TEXT = 'This report covers ERC-8183 escrow on Arc testnet with USDC settlement in detail.';
 const LEN = { version: 1, checks: [{ kind: 'length', params: { min: 3 } }] };
 
-test('non-ASCII characters inside base64 decode exactly like Node (fuzz, incl. astral and lone surrogates)', () => {
-  const pool = ['A', 'z', '0', '+', '/', '-', '_', '=', ' ', 'Ł', 'Ġ', 'é', '☃', '\u{1F600}', '\ud83d', '\udc00', 'Ā', 'Ľ', '½'];
-  let seed = 11;
-  const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
-  for (let i = 0; i < 3000; i++) {
-    const s = Array.from({ length: rnd(30) }, () => pool[rnd(pool.length)]).join('');
-    assert.equal(Buffer.from(app.decodeBase64(s)).toString('hex'), Buffer.from(s, 'base64').toString('hex'), JSON.stringify(s));
+test('non-ASCII characters inside base64 decode with the pinned behaviour (3,000 fuzz vectors, incl. astral and lone surrogates)', () => {
+  // Pinned instead of compared with the live Buffer: Node 22.24 changed Buffer's handling of non-ASCII base64,
+  // and verdicts on chain were computed with the earlier behaviour (the service now uses the same decoder).
+  const { vectors } = JSON.parse(readFileSync(new URL('./fixtures/base64-vectors.json', import.meta.url), 'utf8'));
+  for (const [s, hex] of vectors) {
+    assert.equal(Buffer.from(app.decodeBase64(s)).toString('hex'), hex, JSON.stringify(s));
+    assert.equal(serviceDecode(s).toString('hex'), hex, 'service ' + JSON.stringify(s));
   }
 });
 
 test('an honest verdict on a data: URI with non-ASCII base64 verifies (no false MISMATCH)', async () => {
   const b64 = 'SGVsbG8gd29ybGQhŁŁŁ=';
-  const content = Buffer.from(b64, 'base64'); // what the service resolves
+  const content = serviceDecode(b64); // what the service resolves
   const jobs = await synthJob({ id: 920001, criteria: LEN, content, providerURI: `data:text/plain;base64,${b64}` });
   assert.equal(outcome(await verify(jobs, 920001)), 'verified');
 });
