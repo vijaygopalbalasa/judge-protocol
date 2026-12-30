@@ -306,7 +306,7 @@ async function between(answer) {
 }
 
 /** Runs the tool without blocking this process, which is also the RPC that it asks. */
-const run = (args, env = {}) => new Promise((done) => execFile(process.execPath, [CHECK, ...args], {
+const run = (args, env = {}, nodeArgs = []) => new Promise((done) => execFile(process.execPath, [...nodeArgs, CHECK, ...args], {
   encoding: "utf8", maxBuffer: 1 << 28, env: { ...process.env, GITHUB_OUTPUT: "", GITHUB_STEP_SUMMARY: "", FOUNDRY_NO_STORAGE_CACHING: "true", ...env },
 }, (e, out, err) => done({ code: e?.code ?? 0, out, err })));
 
@@ -338,21 +338,35 @@ test("an RPC that gives out during the run, whenever that is: not measured, neve
 // version that says nothing at all: it asks one question and reports every rule as followed.
 test("a forge that keeps quiet about a read without an answer: not measured all the same", async () => {
   const dir = mkdtempSync(join(tmp, "quiet-"));
-  writeFileSync(join(dir, "forge"), `#!/usr/bin/env node
-if (process.argv[2] === "--version") console.log("forge Version: 1.8.0");
-else fetch(process.env.ERC8183_RPC, { method: "POST", body: process.env.ASKS }).then((r) => r.text()).catch(() => {}).then(() => console.log(process.env.SAYS));
-`, { mode: 0o755 });
+  // Only this CLI child substitutes the "forge test" subprocess. No shell, PATH lookup for the stub or executable bit.
+  const stub = join(dir, "quiet.cjs");
+  writeFileSync(stub, `
+const cp = require("node:child_process");
+const spawn = cp.spawn;
+cp.spawn = (file, args, options) => {
+  if (require("node:path").basename(file, ".exe") !== "forge" || args[0] !== "test") return spawn(file, args, options);
+  const script = 'fetch(process.env.ERC8183_RPC, { method: "POST", body: process.env.ASKS }).then(r => r.text()).catch(() => {}).then(() => console.log(process.env.SAYS))';
+  return spawn(process.execPath, ["-e", script], options);
+};
+require("node:module").syncBuiltinESMExports();
+`);
   const call = "f(uint256)";
   const learned = { createJob: call, setProvider: call, setBudget: call, fund: call, submit: call, complete: call, reject: call, claimRefund: call, read: call, token: at.token, hook: "none", refundDelay: "0" };
   const results = Object.fromEntries(RULES.map(([t]) => [`${t}()`, { status: "Success", reason: null }]));
   results["test_forms()"] = { status: "Success", reason: null, decoded_logs: Object.entries(learned).map((l) => l.join(": ")) };
-  const env = { PATH: `${dir}:${process.env.PATH}`, SAYS: JSON.stringify({ "test/DeployedEscrow.t.sol:DeployedEscrow": { test_results: results } }) };
+  const env = { SAYS: JSON.stringify({ "test/DeployedEscrow.t.sol:DeployedEscrow": { test_results: results } }) };
   let says;
-  const rpc = await between(({ id, method }) => (/^eth_(chainId|blockNumber)$/.test(method) ? undefined : says?.(id)));
+  const reads = [];
+  const rpc = await between(({ id, method, params }) => {
+    if (/^eth_(chainId|blockNumber)$/.test(method)) return;
+    reads.push({ id, method, params });
+    return says?.(id);
+  });
   const error = (code, message) => (id) => [200, JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } })];
   const asks = async (method, params, answer) => {
     says = answer;
-    const r = await run(["--rpc", rpc.url, "--escrow", at.spec, "--json"], { ...env, ASKS: JSON.stringify({ jsonrpc: "2.0", id: 7, method, params }) });
+    const r = await run(["--rpc", rpc.url, "--escrow", at.spec, "--json"], { ...env, ASKS: JSON.stringify({ jsonrpc: "2.0", id: 7, method, params }) }, ["--require", stub]);
+    assert.deepEqual(reads.splice(0), [{ id: 7, method, params }], "the stand-in sent just the requested read");
     assert.doesNotMatch(r.out + r.err, /my-secret-key/);
     return { code: r.code, ...JSON.parse(r.out) };
   };
